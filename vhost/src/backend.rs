@@ -14,8 +14,6 @@ use std::os::unix::io::AsRawFd;
 use std::os::unix::io::RawFd;
 use std::sync::RwLock;
 
-#[cfg(feature = "xen")]
-use vm_memory::GuestRegionXen;
 use vm_memory::{bitmap::Bitmap, Address, GuestMemoryRegion, GuestRegionMmap};
 use vmm_sys_util::eventfd::EventFd;
 
@@ -121,28 +119,11 @@ impl<B: Bitmap> TryFrom<&GuestRegionMmap<B>> for VhostUserMemoryRegionInfo {
             userspace_addr: region.as_ptr() as u64,
             mmap_offset: file_offset.start(),
             mmap_handle: file_offset.file().as_raw_fd(),
-            ..Default::default()
-        })
-    }
-}
-
-#[cfg(feature = "xen")]
-impl<B: Bitmap> TryFrom<&GuestRegionXen<B>> for VhostUserMemoryRegionInfo {
-    type Error = Error;
-
-    fn try_from(region: &GuestRegionXen<B>) -> std::result::Result<Self, Self::Error> {
-        let file_offset = region
-            .file_offset()
-            .ok_or(Error::InvalidGuestMemoryRegion)?;
-
-        Ok(VhostUserMemoryRegionInfo {
-            guest_phys_addr: region.start_addr().raw_value(),
-            memory_size: region.len(),
-            userspace_addr: region.as_ptr() as u64,
-            mmap_offset: file_offset.start(),
-            mmap_handle: file_offset.file().as_raw_fd(),
+            #[cfg(feature = "xen")]
             xen_mmap_flags: region.xen_mmap_flags(),
+            #[cfg(feature = "xen")]
             xen_mmap_data: region.xen_mmap_data(),
+            ..Default::default()
         })
     }
 }

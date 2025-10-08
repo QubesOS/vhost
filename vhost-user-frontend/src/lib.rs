@@ -26,11 +26,15 @@ pub use crate::vhost_user::*;
 use std::fmt::{self, Debug};
 
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{bitmap::AtomicBitmap, GuestAddress, GuestMemory};
+use vm_memory::GuestMemoryAtomic;
+use vm_memory::GuestMemoryBackend;
+use vm_memory::{bitmap::AtomicBitmap, GuestAddress};
 
-pub type GuestMemoryMmap = vm_memory::GuestMemoryMmap<AtomicBitmap>;
-pub type GuestRegionMmap = vm_memory::GuestRegionMmap<AtomicBitmap>;
-pub type MmapRegion = vm_memory::MmapRegion<AtomicBitmap>;
+pub type GuestRegionCollection = vm_memory::GuestRegionCollection<GuestRegion>;
+pub type GuestRegion = vm_memory::GuestRegionMmap<AtomicBitmap>;
+
+/// An alias for `GuestMemoryAtomic<GuestMemoryMmap<B>>` to simplify code.
+type GM = GuestMemoryAtomic<GuestRegionCollection>;
 
 const VIRTIO_F_RING_INDIRECT_DESC: u32 = 28;
 const VIRTIO_F_RING_EVENT_IDX: u32 = 29;
@@ -237,7 +241,7 @@ pub fn clone_queue(queue: &Queue) -> Queue {
 /// to a host pointer and verify that the provided size define a valid
 /// range within a single memory region.
 /// Return None if it is out of bounds or if addr+size overlaps a single region.
-pub fn get_host_address_range<M: GuestMemory + ?Sized>(
+pub fn get_host_address_range<M: GuestMemoryBackend + ?Sized>(
     mem: &M,
     addr: GuestAddress,
     size: usize,

@@ -18,9 +18,8 @@ use std::thread;
 
 use self::handler::VhostUserHandler;
 use vhost::vhost_user::{BackendListener, BackendReqHandler, Error as VhostUserError, Listener};
-use vhost::MemoryRegion;
 use vm_memory::mmap::NewBitmap;
-use vm_memory::{GuestMemoryAtomic, GuestRegionCollection};
+use vm_memory::{GuestMemoryAtomic, GuestRegionCollection, GuestRegionMmap};
 
 mod backend;
 pub use self::backend::{VhostUserBackend, VhostUserBackendMut};
@@ -51,7 +50,7 @@ pub use self::vring::{
 compile_error!("Both `postcopy` and `xen` features can not be enabled at the same time.");
 
 /// An alias for `GuestMemoryAtomic<GuestMemoryMmap<B>>` to simplify code.
-type GM<B = ()> = GuestMemoryAtomic<GuestRegionCollection<MemoryRegion<B>>>;
+type GM<B = ()> = GuestMemoryAtomic<GuestRegionCollection<GuestRegionMmap<B>>>;
 
 #[derive(Debug)]
 /// Errors related to vhost-user daemon.

@@ -31,7 +31,7 @@ use vhost::VhostUserMemoryRegionBase;
 use virtio_bindings::bindings::virtio_ring::VIRTIO_RING_F_EVENT_IDX;
 use virtio_queue::{Error as VirtQueError, QueueT};
 use vm_memory::mmap::NewBitmap;
-use vm_memory::{GuestAddress, GuestAddressSpace, GuestMemory, GuestRegionCollection};
+use vm_memory::{GuestAddress, GuestAddressSpace, GuestMemoryBackend, GuestRegionCollection};
 use vmm_sys_util::epoll::EventSet;
 
 use super::backend::VhostUserBackend;
@@ -393,12 +393,11 @@ where
                 vmm_addr: region.user_addr,
                 size: region.memory_size,
                 gpa_base: region.guest_phys_addr,
-            };
+            });
             #[cfg(feature = "postcopy")]
             if postcopy_listening == Some(true) {
                 self.postcopy_register(&mapping)?;
             }
-            mappings.push(mapping);
             regions.push(guest_region);
         }
 
@@ -681,9 +680,10 @@ where
         &mut self,
         region: &VhostUserSingleMemoryRegion,
         file: File,
-     ) -> VhostUserResult<()> {
+        #[cfg_attr(not(feature = "postcopy"), allow(unused))]
+        postcopy_listening: Option<bool>,
+    ) -> VhostUserResult<Option<u64>> {
         let guest_region = Arc::new(region.memory_region(file)?);
-
 
         let addr_mapping = AddrMapping {
             #[cfg(feature = "postcopy")]

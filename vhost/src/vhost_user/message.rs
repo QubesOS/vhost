@@ -18,14 +18,14 @@ use std::ops::Deref;
 use uuid::Uuid;
 
 use vm_memory::{
-    mmap::NewBitmap, ByteValued, FileOffset, GuestAddress, GuestRegionMmap, MmapRegion,
+    mmap::NewBitmap, ByteValued, FileOffset, GuestAddress, GuestRegionMmap,
 };
 
 #[cfg(feature = "xen")]
-use vm_memory::{GuestRegionXen, MmapRange, MmapXenFlags};
+use vm_memory::{MmapRange, MmapRegion, MmapXenFlags};
 
 use super::{enum_value, Error, Result};
-use crate::{MemoryRegion, VhostUserMemoryRegionInfo, VringConfigData};
+use crate::{VhostUserMemoryRegionInfo, VringConfigData};
 
 /*
 TODO: Consider deprecating this. We don't actually have any preallocated buffers except in tests,
@@ -558,7 +558,7 @@ impl VhostUserMemoryRegion {
         }
     }
 
-    pub fn memory_region<B: NewBitmap>(&self, file: File) -> Result<MemoryRegion<B>> {
+    pub fn memory_region<B: NewBitmap>(&self, file: File) -> Result<GuestRegionMmap<B>> {
         let size = self.memory_size as usize;
         let guest_addr = GuestAddress(self.guest_phys_addr);
 
@@ -571,22 +571,20 @@ impl VhostUserMemoryRegion {
                 self.xen_mmap_flags,
                 self.xen_mmap_data,
             );
+            let mapping = MmapRegion::from_range(range)
+                .map_err(|e| Error::ReqHandlerError(io::Error::other(e)))?;
 
-            return GuestRegionXen::<B>::from_range(range)
-                .map_err(|e| Error::ReqHandlerError(io::Error::other(e)))
-                .map(MemoryRegion::Xen);
+            return GuestRegionMmap::new(mapping, guest_addr).ok_or(Error::ReqHandlerError(
+                io::Error::other("invalid memory region"),
+            ));
         }
 
-        MmapRegion::from_file(FileOffset::new(file, self.mmap_offset), size)
-            .map_err(|e| Error::ReqHandlerError(io::Error::other(e)))
-            .and_then(|region| {
-                GuestRegionMmap::new(region, guest_addr)
-                    .ok_or(Error::ReqHandlerError(io::Error::other(
-                        "invalid memory region",
-                    )))
-                    .map(MemoryRegion::Unix)
-            })
-
+        GuestRegionMmap::<B>::from_range(
+            guest_addr,
+            size,
+            Some(FileOffset::new(file, self.mmap_offset)),
+        )
+        .map_err(|e| Error::ReqHandlerError(io::Error::other(e)))
     }
 
     fn is_valid(&self) -> bool {
