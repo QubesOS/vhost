@@ -6,9 +6,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
-use crate::{
-    ActivateError, ActivateResult, Error, GuestRegion, VirtioDeviceType, GM,
-};
+use crate::{ActivateError, ActivateResult, Error, GuestRegion, VirtioDeviceType, GM};
 use libc::EFD_NONBLOCK;
 use std::sync::Arc;
 use virtio_queue::Queue;
@@ -154,6 +152,6 @@ impl VirtioCommon {
         }
 
         // Return the interrupt
-        Some(self.interrupt_cb.take().unwrap())
+        self.interrupt_cb.take()
     }
 }
