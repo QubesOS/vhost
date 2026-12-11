@@ -4,15 +4,11 @@
 //
 
 use crate::ActivateError;
-use std::{
-    panic::AssertUnwindSafe,
-    thread::{self, JoinHandle},
-};
+use std::{panic::AssertUnwindSafe, thread};
 use vmm_sys_util::eventfd::EventFd;
 
 pub(crate) fn spawn_virtio_thread<F>(
     name: &str,
-    epoll_threads: &mut Vec<JoinHandle<()>>,
     exit_evt: EventFd,
     f: F,
 ) -> Result<(), ActivateError>
@@ -32,7 +28,7 @@ where
                 })
                 .ok();
         })
-        .map(|thread| epoll_threads.push(thread))
+        .map(|_| ())
         .map_err(|e| {
             error!("Failed to spawn thread for {}: {}", name, e);
             ActivateError::ThreadSpawn(e)

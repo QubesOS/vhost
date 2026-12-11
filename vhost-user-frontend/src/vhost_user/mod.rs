@@ -7,7 +7,6 @@ use crate::{
     VIRTIO_F_ORDER_PLATFORM, VIRTIO_F_RING_EVENT_IDX, VIRTIO_F_RING_INDIRECT_DESC,
     VIRTIO_F_VERSION_1,
 };
-use std::fmt::Debug;
 use std::io;
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
@@ -215,7 +214,6 @@ pub struct VhostUserCommon {
     pub acked_protocol_features: u64,
     pub socket_path: String,
     pub vu_num_queues: usize,
-    pub migration_started: bool,
     pub server: bool,
 }
 

@@ -17,7 +17,6 @@ epoll = "4.3.1"
 libc = "0.2.118"
 log = "0.4.14"
 vhost = { path = "../vhost", features = ["vhost-user-frontend", "vhost-kern", "vhost-user-backend"] }
-virtio-bindings = { workspace = true }
 virtio-queue = { workspace = true }
 vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic", "backend-bitmap"] }
 vmm-sys-util = { workspace = true }

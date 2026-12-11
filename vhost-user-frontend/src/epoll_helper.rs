@@ -37,7 +37,7 @@ pub const EPOLL_HELPER_EVENT_KILL: u16 = 1;
 pub const EPOLL_HELPER_EVENT_LAST: u16 = 15;
 
 pub trait EpollHelperHandler {
-    // Return true if the loop execution should be stopped
+    /// Handle an event, returning an error to stop the loop.
     fn handle_event(
         &mut self,
         helper: &mut EpollHelper,

@@ -1,21 +1,25 @@
 // Copyright 2019 Intel Corporation. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
-#![allow(unused_imports)]
+
 use std::convert::TryFrom;
+use std::convert::TryInto;
 
 use super::{Error, Result};
 use crate::vhost_user::Inflight;
 use crate::{get_host_address_range, GuestRegionCollection, VirtioInterrupt, VirtioInterruptType};
-use std::convert::TryInto;
+
+#[cfg(not(feature = "xen"))]
 use std::ffi;
+#[cfg(not(feature = "xen"))]
 use std::fs::File;
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::io::AsRawFd;
+#[cfg(not(feature = "xen"))]
+use std::os::unix::io::{FromRawFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use std::vec::Vec;
 use vhost::vhost_kern::vhost_binding::{VHOST_F_LOG_ALL, VHOST_VRING_F_LOG};
 use vhost::vhost_user::message::{
     VhostUserHeaderFlag, VhostUserInflight, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
@@ -23,14 +27,15 @@ use vhost::vhost_user::message::{
 use vhost::vhost_user::{
     Frontend, FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler,
 };
-use vhost::{VhostBackend, VhostUserDirtyLogRegion, VhostUserMemoryRegionInfo, VringConfigData};
+#[cfg(not(feature = "xen"))]
+use vhost::VhostUserDirtyLogRegion;
+use vhost::{VhostBackend, VhostUserMemoryRegionInfo, VringConfigData};
 use virtio_queue::{desc::RawDescriptor, Queue, QueueT};
 #[cfg(not(feature = "xen"))]
 use vm_memory::MmapRegion;
-use vm_memory::{
-    Address, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion,
-    GuestRegionCollectionError as MmapError,
-};
+#[cfg(not(feature = "xen"))]
+use vm_memory::FileOffset;
+use vm_memory::{GuestAddress, GuestMemoryBackend, GuestRegionCollectionError as MmapError};
 
 #[cfg(not(feature = "xen"))]
 type ShmLogRegion = MmapRegion;
@@ -335,7 +340,7 @@ impl VhostUserHandle {
         num_queues: u64,
         unlink_socket: bool,
     ) -> Result<Self> {
-        if server {
+        let vu = if server {
             if unlink_socket {
                 std::fs::remove_file(socket_path).map_err(Error::RemoveSocketPath)?;
             }
@@ -345,49 +350,39 @@ impl VhostUserHandle {
             info!("Waiting for incoming vhost-user connection...");
             let (stream, _) = listener.accept().map_err(Error::AcceptConnection)?;
 
-            Ok(VhostUserHandle {
-                vu: Frontend::from_stream(stream, num_queues),
-                ready: false,
-                supports_migration: false,
-                shm_log: None,
-                acked_features: 0,
-                acked_protocol_features: 0,
-                vrings_info: None,
-                queue_indexes: Vec::new(),
-            })
+            Frontend::from_stream(stream, num_queues)
         } else {
             let now = Instant::now();
 
             // Retry connecting for a full minute
-            let err = loop {
-                let err = match Frontend::connect(socket_path, num_queues) {
-                    Ok(m) => {
-                        return Ok(VhostUserHandle {
-                            vu: m,
-                            ready: false,
-                            supports_migration: false,
-                            shm_log: None,
-                            acked_features: 0,
-                            acked_protocol_features: 0,
-                            vrings_info: None,
-                            queue_indexes: Vec::new(),
-                        })
+            loop {
+                match Frontend::connect(socket_path, num_queues) {
+                    Ok(vu) => break vu,
+                    Err(err) => {
+                        sleep(Duration::from_millis(100));
+
+                        if now.elapsed().as_secs() >= 60 {
+                            error!(
+                                "Failed connecting the backend after trying for 1 minute: {:?}",
+                                err
+                            );
+                            return Err(Error::VhostUserConnect);
+                        }
                     }
-                    Err(e) => e,
-                };
-                sleep(Duration::from_millis(100));
-
-                if now.elapsed().as_secs() >= 60 {
-                    break err;
                 }
-            };
+            }
+        };
 
-            error!(
-                "Failed connecting the backend after trying for 1 minute: {:?}",
-                err
-            );
-            Err(Error::VhostUserConnect)
-        }
+        Ok(Self {
+            vu,
+            ready: false,
+            supports_migration: false,
+            shm_log: None,
+            acked_features: 0,
+            acked_protocol_features: 0,
+            vrings_info: None,
+            queue_indexes: Vec::new(),
+        })
     }
 
     pub fn socket_handle(&mut self) -> &mut Frontend {

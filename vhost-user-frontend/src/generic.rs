@@ -4,8 +4,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::sync::{Arc, Barrier, Mutex};
-use std::thread;
-use std::vec::Vec;
 
 use vhost::vhost_user::message::{
     VhostUserConfigFlags, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
@@ -37,10 +35,8 @@ pub struct Generic {
     vu_common: VhostUserCommon,
     id: String,
     guest_memory: Option<GM>,
-    epoll_thread: Option<thread::JoinHandle<()>>,
     exit_evt: EventFd,
     device_features: u64,
-    num_queues: u32,
     name: String,
 }
 
@@ -76,10 +72,8 @@ impl Generic {
             },
             id: "generic_device".to_string(),
             guest_memory: None,
-            epoll_thread: None,
             exit_evt,
             device_features,
-            num_queues: 0,
             name: String::from(device_type),
         })
     }
@@ -133,7 +127,6 @@ impl Generic {
 
         self.common.acked_features = acked_features;
         self.vu_common.acked_protocol_features = acked_protocol_features;
-        self.num_queues = backend_num_queues as u32;
 
         Ok((acked_features, acked_protocol_features))
     }
@@ -227,8 +220,6 @@ impl VirtioDevice for Generic {
 
         let slave_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
 
-        // Run a dedicated thread for handling potential reconnections with
-        // the backend.
         let (kill_evt, pause_evt) = self.common.dup_eventfds();
 
         let mut handler = self.vu_common.activate(
@@ -244,21 +235,13 @@ impl VirtioDevice for Generic {
         let paused = self.common.paused.clone();
         let paused_sync = self.common.paused_sync.clone();
 
-        let mut epoll_threads = Vec::new();
-
         let exit_evt = self.exit_evt.try_clone().unwrap();
-        spawn_virtio_thread(
-            &self.id,
-            &mut epoll_threads,
-            exit_evt.try_clone().unwrap(),
-            move || {
-                if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
-                    error!("Error running worker: {:?}", e);
-                    let _ = exit_evt.write(1);
-                }
-            },
-        )?;
-        self.epoll_thread = Some(epoll_threads.remove(0));
+        spawn_virtio_thread(&self.id, exit_evt.try_clone().unwrap(), move || {
+            if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
+                error!("Error running worker: {:?}", e);
+                let _ = exit_evt.write(1);
+            }
+        })?;
 
         Ok(())
     }
@@ -271,13 +254,7 @@ impl VirtioDevice for Generic {
             }
         }
 
-        if let Some(kill_evt) = self.common.kill_evt.take() {
-            // Ignore the result because there is nothing we can do about it.
-            let _ = kill_evt.write(1);
-        }
-
-        // Return the interrupt
-        Some(self.common.interrupt_cb.take().unwrap())
+        self.common.reset()
     }
 
     fn shutdown(&mut self) {

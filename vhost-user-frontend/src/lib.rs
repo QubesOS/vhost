@@ -21,9 +21,10 @@ pub use crate::generic::*;
 pub(crate) use crate::thread_helper::*;
 pub use crate::vhost_user::*;
 
+use std::convert::TryFrom;
 use std::fmt::{self, Debug};
 
-use virtio_queue::{Queue, QueueT};
+use virtio_queue::Queue;
 use vm_memory::GuestMemoryAtomic;
 use vm_memory::GuestMemoryBackend;
 use vm_memory::{bitmap::AtomicBitmap, GuestAddress};
@@ -37,12 +38,8 @@ type GM = GuestMemoryAtomic<GuestRegionCollection>;
 const VIRTIO_F_RING_INDIRECT_DESC: u32 = 28;
 const VIRTIO_F_RING_EVENT_IDX: u32 = 29;
 const VIRTIO_F_VERSION_1: u32 = 32;
-#[allow(dead_code)]
-const VIRTIO_F_IOMMU_PLATFORM: u32 = 33;
 const VIRTIO_F_IN_ORDER: u32 = 35;
 const VIRTIO_F_ORDER_PLATFORM: u32 = 36;
-#[allow(dead_code)]
-const VIRTIO_F_SR_IOV: u32 = 37;
 const VIRTIO_F_NOTIFICATION_DATA: u32 = 38;
 
 #[derive(Debug)]
@@ -75,8 +72,6 @@ pub type ActivateResult = std::result::Result<(), ActivateError>;
 
 // Types taken from linux/virtio_ids.h
 #[derive(Copy, Clone, Debug)]
-#[allow(dead_code)]
-#[allow(non_camel_case_types)]
 #[repr(C)]
 pub enum VirtioDeviceType {
     Net = 1,
@@ -148,7 +143,16 @@ impl From<&str> for VirtioDeviceType {
 
 impl From<VirtioDeviceType> for String {
     fn from(t: VirtioDeviceType) -> String {
-        match t {
+        t.to_string()
+    }
+}
+
+// In order to use the `{}` marker, the trait `fmt::Display` must be implemented
+// manually for the type VirtioDeviceType.
+impl fmt::Display for VirtioDeviceType {
+    // This trait requires `fmt` with this exact signature.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
             VirtioDeviceType::Net => "net",
             VirtioDeviceType::Block => "block",
             VirtioDeviceType::Console => "console",
@@ -166,39 +170,21 @@ impl From<VirtioDeviceType> for String {
             VirtioDeviceType::Watchdog => "watchdog",
             VirtioDeviceType::Gpio => "gpio",
             VirtioDeviceType::Unknown => "UNKNOWN",
-        }
-        .to_string()
-    }
-}
-
-// In order to use the `{}` marker, the trait `fmt::Display` must be implemented
-// manually for the type VirtioDeviceType.
-impl fmt::Display for VirtioDeviceType {
-    // This trait requires `fmt` with this exact signature.
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", String::from(*self))
+        })
     }
 }
 
 impl VirtioDeviceType {
     // Returns (number, size) of all queues
     pub fn queue_num_and_size(&self) -> (usize, usize) {
-        match *self {
-            VirtioDeviceType::Net => (0, 0),
-            VirtioDeviceType::Block => (0, 0),
+        match self {
             VirtioDeviceType::Console => (4, 128),
             VirtioDeviceType::Rng => (1, 1024),
-            VirtioDeviceType::Balloon => (0, 0),
             VirtioDeviceType::Gpu => (2, 1024),
-            VirtioDeviceType::Fs9P => (0, 0),
             VirtioDeviceType::Input => (2, 1024),
             VirtioDeviceType::Vsock => (3, 1024),
-            VirtioDeviceType::Iommu => (0, 0),
-            VirtioDeviceType::Mem => (0, 0),
             VirtioDeviceType::Fs => (2, 1024),
-            VirtioDeviceType::Pmem => (0, 0),
             VirtioDeviceType::I2c => (1, 1024),
-            VirtioDeviceType::Watchdog => (0, 0),
             VirtioDeviceType::Gpio => (2, 256),
             _ => (0, 0),
         }
@@ -214,23 +200,9 @@ pub trait AccessPlatform: Send + Sync + Debug {
     fn translate_gpa(&self, base: u64, size: u64) -> std::result::Result<u64, std::io::Error>;
 }
 
-/// Helper for cloning a Queue since QueueState doesn't derive Clone
+/// Helper for cloning a Queue since Queue doesn't implement Clone.
 pub fn clone_queue(queue: &Queue) -> Queue {
-    let mut q = Queue::new(queue.max_size()).unwrap();
-
-    q.set_next_avail(queue.next_avail());
-    q.set_next_used(queue.next_used());
-    q.set_event_idx(queue.event_idx_enabled());
-    q.set_size(queue.size());
-    q.set_ready(queue.ready());
-    q.try_set_desc_table_address(GuestAddress(queue.desc_table()))
-        .unwrap();
-    q.try_set_avail_ring_address(GuestAddress(queue.avail_ring()))
-        .unwrap();
-    q.try_set_used_ring_address(GuestAddress(queue.used_ring()))
-        .unwrap();
-
-    q
+    Queue::try_from(queue.state()).unwrap()
 }
 
 /// Convert an absolute address into an address space (GuestMemory)
