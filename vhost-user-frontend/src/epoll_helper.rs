@@ -27,6 +27,9 @@ pub enum EpollHelperError {
     IoError(std::io::Error),
     Wait(std::io::Error),
     QueueRingIndex(virtio_queue::Error),
+    RequestHandlingError(vhost::vhost_user::Error),
+    BackendHangup,
+    UnknownEvent,
 }
 
 pub const EPOLL_HELPER_EVENT_PAUSE: u16 = 0;
@@ -35,7 +38,11 @@ pub const EPOLL_HELPER_EVENT_LAST: u16 = 15;
 
 pub trait EpollHelperHandler {
     // Return true if the loop execution should be stopped
-    fn handle_event(&mut self, helper: &mut EpollHelper, event: &epoll::Event) -> bool;
+    fn handle_event(
+        &mut self,
+        helper: &mut EpollHelper,
+        event: &epoll::Event,
+    ) -> Result<(), EpollHelperError>;
 }
 
 impl EpollHelper {
@@ -71,21 +78,6 @@ impl EpollHelper {
         epoll::ctl(
             self.epoll_file.as_raw_fd(),
             epoll::ControlOptions::EPOLL_CTL_ADD,
-            fd,
-            epoll::Event::new(evts, id.into()),
-        )
-        .map_err(EpollHelperError::Ctl)
-    }
-
-    pub fn del_event_custom(
-        &mut self,
-        fd: RawFd,
-        id: u16,
-        evts: epoll::Events,
-    ) -> std::result::Result<(), EpollHelperError> {
-        epoll::ctl(
-            self.epoll_file.as_raw_fd(),
-            epoll::ControlOptions::EPOLL_CTL_DEL,
             fd,
             epoll::Event::new(evts, id.into()),
         )
@@ -155,8 +147,8 @@ impl EpollHelper {
                         let _ = self.pause_evt.read();
                     }
                     _ => {
-                        if handler.handle_event(self, event) {
-                            return Ok(());
+                        if let Err(err) = handler.handle_event(self, event) {
+                            return Err(err);
                         }
                     }
                 }

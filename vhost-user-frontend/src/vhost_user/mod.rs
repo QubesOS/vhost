@@ -154,17 +154,9 @@ pub struct Inflight {
 
 pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
     pub vu: Arc<Mutex<VhostUserHandle>>,
-    pub mem: GM,
     pub kill_evt: EventFd,
     pub pause_evt: EventFd,
-    pub queues: Vec<(usize, Queue, EventFd)>,
-    pub virtio_interrupt: Arc<dyn VirtioInterrupt>,
-    pub acked_features: u64,
-    pub acked_protocol_features: u64,
-    pub socket_path: String,
-    pub server: bool,
     pub slave_req_handler: Option<FrontendReqHandler<S>>,
-    pub inflight: Option<Inflight>,
 }
 
 impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
@@ -188,87 +180,32 @@ impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
 
         Ok(())
     }
-
-    fn reconnect(&mut self, helper: &mut EpollHelper) -> std::result::Result<(), EpollHelperError> {
-        helper.del_event_custom(
-            self.vu.lock().unwrap().socket_handle().as_raw_fd(),
-            HUP_CONNECTION_EVENT,
-            epoll::Events::EPOLLHUP,
-        )?;
-
-        let mut vhost_user = VhostUserHandle::connect_vhost_user(
-            self.server,
-            &self.socket_path,
-            self.queues.len() as u64,
-            true,
-        )
-        .map_err(|e| {
-            EpollHelperError::IoError(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                format!("failed connecting vhost-user backend{:?}", e),
-            ))
-        })?;
-
-        // Initialize the backend
-        vhost_user
-            .reinitialize_vhost_user(
-                self.mem.memory().deref(),
-                self.queues
-                    .iter()
-                    .map(|(i, q, e)| (*i, clone_queue(q), e.try_clone().unwrap()))
-                    .collect(),
-                &self.virtio_interrupt,
-                self.acked_features,
-                self.acked_protocol_features,
-                &self.slave_req_handler,
-                self.inflight.as_mut(),
-            )
-            .map_err(|e| {
-                EpollHelperError::IoError(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    format!("failed reconnecting vhost-user backend{:?}", e),
-                ))
-            })?;
-
-        helper.add_event_custom(
-            vhost_user.socket_handle().as_raw_fd(),
-            HUP_CONNECTION_EVENT,
-            epoll::Events::EPOLLHUP,
-        )?;
-
-        // Update vhost-user reference
-        let mut vu = self.vu.lock().unwrap();
-        *vu = vhost_user;
-
-        Ok(())
-    }
 }
 
 impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
-    fn handle_event(&mut self, helper: &mut EpollHelper, event: &epoll::Event) -> bool {
+    fn handle_event(
+        &mut self,
+        _helper: &mut EpollHelper,
+        event: &epoll::Event,
+    ) -> std::result::Result<(), EpollHelperError> {
         let ev_type = event.data as u16;
         match ev_type {
             HUP_CONNECTION_EVENT => {
-                if let Err(e) = self.reconnect(helper) {
-                    error!("failed to reconnect vhost-user backend: {:?}", e);
-                    return true;
-                }
+                return Err(EpollHelperError::BackendHangup);
             }
             SLAVE_REQ_EVENT => {
                 if let Some(slave_req_handler) = self.slave_req_handler.as_mut() {
-                    if let Err(e) = slave_req_handler.handle_request() {
-                        error!("Failed to handle request from vhost-user backend: {:?}", e);
-                        return true;
-                    }
+                    slave_req_handler
+                        .handle_request()
+                        .map_err(EpollHelperError::RequestHandlingError)?;
                 }
             }
             _ => {
-                error!("Unknown event for vhost-user thread");
-                return true;
+                return Err(EpollHelperError::UnknownEvent);
             }
         }
 
-        false
+        Ok(())
     }
 }
 
@@ -325,17 +262,9 @@ impl VhostUserCommon {
 
         Ok(VhostUserEpollHandler {
             vu: vu.clone(),
-            mem,
             kill_evt,
             pause_evt,
-            queues,
-            virtio_interrupt: interrupt_cb,
-            acked_features,
-            acked_protocol_features: self.acked_protocol_features,
-            socket_path: self.socket_path.clone(),
-            server: self.server,
             slave_req_handler,
-            inflight,
         })
     }
 

@@ -246,11 +246,18 @@ impl VirtioDevice for Generic {
 
         let mut epoll_threads = Vec::new();
 
-        spawn_virtio_thread(&self.id, &mut epoll_threads, &self.exit_evt, move || {
-            if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
-                error!("Error running worker: {:?}", e);
-            }
-        })?;
+        let exit_evt = self.exit_evt.try_clone().unwrap();
+        spawn_virtio_thread(
+            &self.id,
+            &mut epoll_threads,
+            exit_evt.try_clone().unwrap(),
+            move || {
+                if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
+                    error!("Error running worker: {:?}", e);
+                    let _ = exit_evt.write(1);
+                }
+            },
+        )?;
         self.epoll_thread = Some(epoll_threads.remove(0));
 
         Ok(())

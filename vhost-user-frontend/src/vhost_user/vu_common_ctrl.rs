@@ -329,30 +329,6 @@ impl VhostUserHandle {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn reinitialize_vhost_user<S: VhostUserFrontendReqHandler>(
-        &mut self,
-        mem: &GuestRegionCollection,
-        queues: Vec<(usize, Queue, EventFd)>,
-        virtio_interrupt: &Arc<dyn VirtioInterrupt>,
-        acked_features: u64,
-        acked_protocol_features: u64,
-        slave_req_handler: &Option<FrontendReqHandler<S>>,
-        inflight: Option<&mut Inflight>,
-    ) -> Result<()> {
-        self.set_protocol_features_vhost_user(acked_features, acked_protocol_features)?;
-
-        self.setup_vhost_user(
-            mem,
-            queues,
-            virtio_interrupt,
-            acked_features,
-            acked_protocol_features,
-            slave_req_handler,
-            inflight,
-        )
-    }
-
     pub fn connect_vhost_user(
         server: bool,
         socket_path: &str,
