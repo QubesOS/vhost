@@ -10,13 +10,9 @@
 
 use std::fs::File;
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier};
-use std::thread;
 use vmm_sys_util::eventfd::EventFd;
 
 pub struct EpollHelper {
-    pause_evt: EventFd,
     epoll_file: File,
 }
 
@@ -24,15 +20,11 @@ pub struct EpollHelper {
 pub enum EpollHelperError {
     CreateFd(std::io::Error),
     Ctl(std::io::Error),
-    IoError(std::io::Error),
     Wait(std::io::Error),
-    QueueRingIndex(virtio_queue::Error),
-    RequestHandlingError(vhost::vhost_user::Error),
     BackendHangup,
     UnknownEvent,
 }
 
-pub const EPOLL_HELPER_EVENT_PAUSE: u16 = 0;
 pub const EPOLL_HELPER_EVENT_KILL: u16 = 1;
 pub const EPOLL_HELPER_EVENT_LAST: u16 = 15;
 
@@ -46,22 +38,15 @@ pub trait EpollHelperHandler {
 }
 
 impl EpollHelper {
-    pub fn new(
-        kill_evt: &EventFd,
-        pause_evt: &EventFd,
-    ) -> std::result::Result<Self, EpollHelperError> {
+    pub fn new(kill_evt: &EventFd) -> std::result::Result<Self, EpollHelperError> {
         // Create the epoll file descriptor
         let epoll_fd = epoll::create(true).map_err(EpollHelperError::CreateFd)?;
         // Use 'File' to enforce closing on 'epoll_fd'
         let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
 
-        let mut helper = Self {
-            pause_evt: pause_evt.try_clone().unwrap(),
-            epoll_file,
-        };
+        let mut helper = Self { epoll_file };
 
         helper.add_event(kill_evt.as_raw_fd(), EPOLL_HELPER_EVENT_KILL)?;
-        helper.add_event(pause_evt.as_raw_fd(), EPOLL_HELPER_EVENT_PAUSE)?;
         Ok(helper)
     }
 
@@ -86,20 +71,10 @@ impl EpollHelper {
 
     pub fn run(
         &mut self,
-        paused: Arc<AtomicBool>,
-        paused_sync: Arc<Barrier>,
         handler: &mut dyn EpollHelperHandler,
     ) -> std::result::Result<(), EpollHelperError> {
         const EPOLL_EVENTS_LEN: usize = 100;
         let mut events = vec![epoll::Event::new(epoll::Events::empty(), 0); EPOLL_EVENTS_LEN];
-
-        // Before jumping into the epoll loop, check if the device is expected
-        // to be in a paused state. This is helpful for the restore code path
-        // as the device thread should not start processing anything before the
-        // device has been resumed.
-        while paused.load(Ordering::SeqCst) {
-            thread::park();
-        }
 
         loop {
             let num_events = match epoll::wait(self.epoll_file.as_raw_fd(), -1, &mut events[..]) {
@@ -122,43 +97,15 @@ impl EpollHelper {
             for event in events.iter().take(num_events) {
                 let ev_type = event.data as u16;
 
-                match ev_type {
-                    EPOLL_HELPER_EVENT_KILL => {
-                        info!("KILL_EVENT received, stopping epoll loop");
-                        return Ok(());
-                    }
-                    EPOLL_HELPER_EVENT_PAUSE => {
-                        info!("PAUSE_EVENT received, pausing epoll loop");
+                if ev_type == EPOLL_HELPER_EVENT_KILL {
+                    info!("KILL_EVENT received, stopping epoll loop");
+                    return Ok(());
+                }
 
-                        // Acknowledge the pause is effective by using the
-                        // paused_sync barrier.
-                        paused_sync.wait();
-
-                        // We loop here to handle spurious park() returns.
-                        // Until we have not resumed, the paused boolean will
-                        // be true.
-                        while paused.load(Ordering::SeqCst) {
-                            thread::park();
-                        }
-
-                        // Drain pause event after the device has been resumed.
-                        // This ensures the pause event has been seen by each
-                        // thread related to this virtio device.
-                        let _ = self.pause_evt.read();
-                    }
-                    _ => {
-                        if let Err(err) = handler.handle_event(self, event) {
-                            return Err(err);
-                        }
-                    }
+                if let Err(err) = handler.handle_event(self, event) {
+                    return Err(err);
                 }
             }
         }
-    }
-}
-
-impl AsRawFd for EpollHelper {
-    fn as_raw_fd(&self) -> RawFd {
-        self.epoll_file.as_raw_fd()
     }
 }

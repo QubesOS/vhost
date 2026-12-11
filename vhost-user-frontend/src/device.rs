@@ -7,17 +7,11 @@
 // SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 
 use crate::{
-    AccessPlatform, ActivateError, ActivateResult, Error, GuestRegion, VirtioDeviceType, GM,
-    VIRTIO_F_RING_INDIRECT_DESC,
+    ActivateError, ActivateResult, Error, GuestRegion, VirtioDeviceType, GM,
 };
 use libc::EFD_NONBLOCK;
-use std::collections::HashMap;
-use std::io::Write;
-use std::num::Wrapping;
-use std::sync::{atomic::AtomicBool, Arc, Barrier};
-use std::thread;
+use std::sync::Arc;
 use virtio_queue::Queue;
-use vm_memory::{GuestAddress, GuestUsize};
 use vmm_sys_util::eventfd::EventFd;
 
 pub enum VirtioInterruptType {
@@ -30,30 +24,6 @@ pub trait VirtioInterrupt: Send + Sync {
     fn notifier(&self, _int_type: VirtioInterruptType) -> Option<EventFd> {
         None
     }
-}
-
-#[derive(Clone)]
-pub struct UserspaceMapping {
-    pub host_addr: u64,
-    pub mem_slot: u32,
-    pub addr: GuestAddress,
-    pub len: GuestUsize,
-    pub mergeable: bool,
-}
-
-#[derive(Clone)]
-pub struct VirtioSharedMemory {
-    pub offset: u64,
-    pub len: u64,
-}
-
-#[derive(Clone)]
-pub struct VirtioSharedMemoryList {
-    pub host_addr: u64,
-    pub mem_slot: u32,
-    pub addr: GuestAddress,
-    pub len: GuestUsize,
-    pub region_list: Vec<VirtioSharedMemory>,
 }
 
 /// Trait for virtio devices to be driven by a virtio transport.
@@ -110,19 +80,6 @@ pub trait VirtioDevice: Send {
         None
     }
 
-    /// Returns the list of shared memory regions required by the device.
-    fn get_shm_regions(&self) -> Option<VirtioSharedMemoryList> {
-        None
-    }
-
-    /// Updates the list of shared memory regions required by the device.
-    fn set_shm_regions(
-        &mut self,
-        _shm_regions: VirtioSharedMemoryList,
-    ) -> std::result::Result<(), Error> {
-        std::unimplemented!()
-    }
-
     /// Some devices may need to do some explicit shutdown work. This method
     /// may be implemented to do this. The VMM should call shutdown() on
     /// every device as part of shutting down the VM. Acting on the device
@@ -135,75 +92,6 @@ pub trait VirtioDevice: Send {
     ) -> std::result::Result<Option<u64>, Error> {
         Ok(None)
     }
-
-    /// Returns the list of userspace mappings associated with this device.
-    fn userspace_mappings(&self) -> Vec<UserspaceMapping> {
-        Vec::new()
-    }
-
-    /// Return the counters that this device exposes
-    fn counters(&self) -> Option<HashMap<&'static str, Wrapping<u64>>> {
-        None
-    }
-
-    /// Helper to allow common implementation of read_config
-    fn read_config_from_slice(&self, config: &[u8], offset: u64, mut data: &mut [u8]) {
-        let config_len = config.len() as u64;
-        let data_len = data.len() as u64;
-        if offset + data_len > config_len {
-            error!(
-                "Out-of-bound access to configuration: config_len = {} offset = {:x} length = {} for {}",
-                config_len,
-                offset,
-                data_len,
-                self.device_type()
-            );
-            return;
-        }
-        if let Some(end) = offset.checked_add(data.len() as u64) {
-            data.write_all(&config[offset as usize..std::cmp::min(end, config_len) as usize])
-                .unwrap();
-        }
-    }
-
-    /// Helper to allow common implementation of write_config
-    fn write_config_helper(&self, config: &mut [u8], offset: u64, data: &[u8]) {
-        let config_len = config.len() as u64;
-        let data_len = data.len() as u64;
-        if offset + data_len > config_len {
-            error!(
-                    "Out-of-bound access to configuration: config_len = {} offset = {:x} length = {} for {}",
-                    config_len,
-                    offset,
-                    data_len,
-                    self.device_type()
-                );
-            return;
-        }
-
-        if let Some(end) = offset.checked_add(config.len() as u64) {
-            let mut offset_config =
-                &mut config[offset as usize..std::cmp::min(end, config_len) as usize];
-            offset_config.write_all(data).unwrap();
-        }
-    }
-
-    /// Set the access platform trait to let the device perform address
-    /// translations if needed.
-    fn set_access_platform(&mut self, _access_platform: Arc<dyn AccessPlatform>) {}
-}
-
-/// Trait providing address translation the same way a physical DMA remapping
-/// table would provide translation between an IOVA and a physical address.
-/// The goal of this trait is to be used by virtio devices to perform the
-/// address translation before they try to read from the guest physical address.
-/// On the other side, the implementation itself should be provided by the code
-/// emulating the IOMMU for the guest.
-pub trait DmaRemapping {
-    /// Provide a way to translate GVA address ranges into GPAs.
-    fn translate_gva(&self, id: u32, addr: u64) -> std::result::Result<u64, std::io::Error>;
-    /// Provide a way to translate GPA address ranges into GVAs.
-    fn translate_gpa(&self, id: u32, addr: u64) -> std::result::Result<u64, std::io::Error>;
 }
 
 /// Structure to handle device state common to all devices
@@ -213,21 +101,12 @@ pub struct VirtioCommon {
     pub acked_features: u64,
     pub kill_evt: Option<EventFd>,
     pub interrupt_cb: Option<Arc<dyn VirtioInterrupt>>,
-    pub pause_evt: Option<EventFd>,
-    pub paused: Arc<AtomicBool>,
-    pub paused_sync: Option<Arc<Barrier>>,
-    pub epoll_threads: Option<Vec<thread::JoinHandle<()>>>,
     pub queue_sizes: Vec<u16>,
     pub device_type: u32,
     pub min_queues: u16,
-    pub access_platform: Option<Arc<dyn AccessPlatform>>,
 }
 
 impl VirtioCommon {
-    pub fn feature_acked(&self, feature: u64) -> bool {
-        self.acked_features & 1 << feature == 1 << feature
-    }
-
     pub fn ack_features(&mut self, value: u64) {
         let mut v = value;
         // Check if the guest is ACK'ing a feature that we didn't claim to have.
@@ -261,12 +140,6 @@ impl VirtioCommon {
         })?;
         self.kill_evt = Some(kill_evt);
 
-        let pause_evt = EventFd::new(EFD_NONBLOCK).map_err(|e| {
-            error!("failed creating pause EventFd: {}", e);
-            ActivateError::BadActivate
-        })?;
-        self.pause_evt = Some(pause_evt);
-
         // Save the interrupt EventFD as we need to return it on reset
         // but clone it to pass into the thread.
         self.interrupt_cb = Some(interrupt_cb.clone());
@@ -280,29 +153,7 @@ impl VirtioCommon {
             let _ = kill_evt.write(1);
         }
 
-        if let Some(mut threads) = self.epoll_threads.take() {
-            for t in threads.drain(..) {
-                if let Err(e) = t.join() {
-                    error!("Error joining thread: {:?}", e);
-                }
-            }
-        }
-
         // Return the interrupt
         Some(self.interrupt_cb.take().unwrap())
-    }
-
-    pub fn dup_eventfds(&self) -> (EventFd, EventFd) {
-        (
-            self.kill_evt.as_ref().unwrap().try_clone().unwrap(),
-            self.pause_evt.as_ref().unwrap().try_clone().unwrap(),
-        )
-    }
-
-    pub fn set_access_platform(&mut self, access_platform: Arc<dyn AccessPlatform>) {
-        self.access_platform = Some(access_platform);
-        // Indirect descriptors feature is not supported when the device
-        // requires the addresses held by the descriptors to be translated.
-        self.avail_features &= !(1 << VIRTIO_F_RING_INDIRECT_DESC);
     }
 }

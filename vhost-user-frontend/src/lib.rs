@@ -22,7 +22,7 @@ pub(crate) use crate::thread_helper::*;
 pub use crate::vhost_user::*;
 
 use std::convert::TryFrom;
-use std::fmt::{self, Debug};
+use std::fmt;
 
 use virtio_queue::Queue;
 use vm_memory::GuestMemoryAtomic;
@@ -32,7 +32,7 @@ use vm_memory::{bitmap::AtomicBitmap, GuestAddress};
 pub type GuestRegionCollection = vm_memory::GuestRegionCollection<GuestRegion>;
 pub type GuestRegion = vm_memory::GuestRegionMmap<AtomicBitmap>;
 
-/// An alias for `GuestMemoryAtomic<GuestMemoryMmap<B>>` to simplify code.
+/// An alias for `GuestMemoryAtomic<GuestRegionCollection>` to simplify code.
 type GM = GuestMemoryAtomic<GuestRegionCollection>;
 
 const VIRTIO_F_RING_INDIRECT_DESC: u32 = 28;
@@ -44,28 +44,11 @@ const VIRTIO_F_NOTIFICATION_DATA: u32 = 38;
 
 #[derive(Debug)]
 pub enum ActivateError {
-    EpollCtl(std::io::Error),
     BadActivate,
-    /// Queue number is not correct
-    BadQueueNum,
-    /// Failed to clone Kill event fd
-    CloneKillEventFd,
-    /// Failed to clone exit event fd
-    CloneExitEventFd(std::io::Error),
     // Failed to spawn thread
     ThreadSpawn(std::io::Error),
-    /// Failed to create Vhost-user interrupt eventfd
-    VhostIrqCreate,
-    /// Failed to setup vhost-user-fs daemon.
-    VhostUserFsSetup(vhost_user::Error),
-    /// Failed to setup vhost-user-net daemon.
-    VhostUserNetSetup(vhost_user::Error),
-    /// Failed to setup vhost-user-blk daemon.
-    VhostUserBlkSetup(vhost_user::Error),
-    /// Failed to reset vhost-user daemon.
-    VhostUserReset(vhost_user::Error),
-    /// Cannot create rate limiter
-    CreateRateLimiter(std::io::Error),
+    /// Failed to setup vhost-user daemon.
+    VhostUserSetup(vhost_user::Error),
 }
 
 pub type ActivateResult = std::result::Result<(), ActivateError>;
@@ -126,6 +109,7 @@ impl From<&str> for VirtioDeviceType {
             "rng" => VirtioDeviceType::Rng,
             "balloon" => VirtioDeviceType::Balloon,
             "fs9p" => VirtioDeviceType::Fs9P,
+            "9p" => VirtioDeviceType::Fs9P,
             "gpu" => VirtioDeviceType::Gpu,
             "input" => VirtioDeviceType::Input,
             "vsock" => VirtioDeviceType::Vsock,
@@ -189,15 +173,6 @@ impl VirtioDeviceType {
             _ => (0, 0),
         }
     }
-}
-
-/// Trait for devices with access to data in memory being limited and/or
-/// translated.
-pub trait AccessPlatform: Send + Sync + Debug {
-    /// Provide a way to translate GVA address ranges into GPAs.
-    fn translate_gva(&self, base: u64, size: u64) -> std::result::Result<u64, std::io::Error>;
-    /// Provide a way to translate GPA address ranges into GVAs.
-    fn translate_gpa(&self, base: u64, size: u64) -> std::result::Result<u64, std::io::Error>;
 }
 
 /// Helper for cloning a Queue since Queue doesn't implement Clone.

@@ -3,12 +3,12 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Mutex};
 
 use vhost::vhost_user::message::{
     VhostUserConfigFlags, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
 };
-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontend, VhostUserFrontendReqHandler};
+use vhost::vhost_user::VhostUserFrontend;
 use virtio_queue::Queue;
 use vmm_sys_util::eventfd::EventFd;
 
@@ -19,16 +19,6 @@ use crate::{
 };
 
 const MIN_NUM_QUEUES: usize = 1;
-
-pub struct State {
-    pub avail_features: u64,
-    pub acked_features: u64,
-    pub acked_protocol_features: u64,
-    pub vu_num_queues: usize,
-}
-
-struct BackendReqHandler {}
-impl VhostUserFrontendReqHandler for BackendReqHandler {}
 
 pub struct Generic {
     common: VirtioCommon,
@@ -41,7 +31,7 @@ pub struct Generic {
 }
 
 impl Generic {
-    /// Create a new vhost-user-blk device
+    /// Create a new vhost-user device
     pub fn new(
         vu_cfg: VhostUserConfig,
         exit_evt: EventFd,
@@ -59,7 +49,6 @@ impl Generic {
                 queue_sizes: vec![vu_cfg.queue_size; num_queues],
                 avail_features: 0,
                 acked_features: 0,
-                paused_sync: Some(Arc::new(Barrier::new(2))),
                 min_queues: MIN_NUM_QUEUES as u16,
                 ..Default::default()
             },
@@ -130,39 +119,13 @@ impl Generic {
 
         Ok((acked_features, acked_protocol_features))
     }
-
-    pub fn state(&self) -> State {
-        State {
-            avail_features: self.common.avail_features,
-            acked_features: self.common.acked_features,
-            acked_protocol_features: self.vu_common.acked_protocol_features,
-            vu_num_queues: self.vu_common.vu_num_queues,
-        }
-    }
-
-    pub fn set_state(&mut self, state: &State) {
-        self.common.avail_features = state.avail_features;
-        self.common.acked_features = state.acked_features;
-        self.vu_common.acked_protocol_features = state.acked_protocol_features;
-        self.vu_common.vu_num_queues = state.vu_num_queues;
-
-        if let Err(e) = self
-            .vu_common
-            .restore_backend_connection(self.common.acked_features)
-        {
-            error!(
-                "Failed restoring connection with vhost-user backend: {:?}",
-                e
-            );
-        }
-    }
 }
 
 impl Drop for Generic {
     fn drop(&mut self) {
         if let Some(kill_evt) = self.common.kill_evt.take() {
             if let Err(e) = kill_evt.write(1) {
-                error!("failed to kill vhost-user-blk: {:?}", e);
+                error!("failed to kill vhost-user device: {:?}", e);
             }
         }
     }
@@ -218,26 +181,25 @@ impl VirtioDevice for Generic {
         self.common.activate(&queues, &interrupt)?;
         self.guest_memory = Some(mem.clone());
 
-        let slave_req_handler: Option<FrontendReqHandler<BackendReqHandler>> = None;
-
-        let (kill_evt, pause_evt) = self.common.dup_eventfds();
+        let kill_evt = self
+            .common
+            .kill_evt
+            .as_ref()
+            .unwrap()
+            .try_clone()
+            .unwrap();
 
         let mut handler = self.vu_common.activate(
             mem,
             queues,
             interrupt,
             self.common.acked_features,
-            slave_req_handler,
             kill_evt,
-            pause_evt,
         )?;
-
-        let paused = self.common.paused.clone();
-        let paused_sync = self.common.paused_sync.clone();
 
         let exit_evt = self.exit_evt.try_clone().unwrap();
         spawn_virtio_thread(&self.id, exit_evt.try_clone().unwrap(), move || {
-            if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
+            if let Err(e) = handler.run() {
                 error!("Error running worker: {:?}", e);
                 let _ = exit_evt.write(1);
             }

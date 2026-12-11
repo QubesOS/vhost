@@ -10,17 +10,12 @@ use crate::{
 use std::io;
 use std::ops::Deref;
 use std::os::unix::io::AsRawFd;
-use std::sync::{atomic::AtomicBool, Arc, Barrier, Mutex};
-use vhost::vhost_user::message::{
-    VhostUserInflight, VhostUserProtocolFeatures, VhostUserVirtioFeatures,
-};
-use vhost::vhost_user::{FrontendReqHandler, VhostUserFrontendReqHandler};
+use std::sync::{Arc, Mutex};
+use vhost::vhost_user::message::{VhostUserProtocolFeatures, VhostUserVirtioFeatures};
 use vhost::Error as VhostError;
 use virtio_queue::Error as QueueError;
 use virtio_queue::Queue;
-use vm_memory::{
-    mmap::MmapRegionError, GuestAddressSpace, GuestRegionCollectionError as MmapError,
-};
+use vm_memory::{GuestAddressSpace, GuestRegionCollectionError as MmapError};
 use vmm_sys_util::eventfd::EventFd;
 pub(crate) use vu_common_ctrl::VhostUserHandle;
 
@@ -37,22 +32,10 @@ pub enum Error {
     BadQueueNum,
     /// Failed binding vhost-user socket.
     BindSocket(io::Error),
-    /// Creating kill eventfd failed.
-    CreateKillEventFd(io::Error),
-    /// Cloning kill eventfd failed.
-    CloneKillEventFd(io::Error),
     /// Invalid descriptor table address.
     DescriptorTableAddress,
-    /// Signal used queue failed.
-    FailedSignalingUsedQueue(io::Error),
-    /// Failed to read vhost eventfd.
-    MemoryRegions(MmapError),
     /// Failed removing socket path
     RemoveSocketPath(io::Error),
-    /// Failed to create master.
-    VhostUserCreateMaster(VhostError),
-    /// Failed to open vhost device.
-    VhostUserOpen(VhostError),
     /// Connection to socket failed.
     VhostUserConnect,
     /// Get features failed.
@@ -63,12 +46,8 @@ pub enum Error {
     VhostUserGetProtocolFeatures(VhostError),
     /// Get vring base failed.
     VhostUserGetVringBase(VhostError),
-    /// Vhost-user Backend not support vhost-user protocol.
-    VhostUserProtocolNotSupport,
     /// Set owner failed.
     VhostUserSetOwner(VhostError),
-    /// Reset owner failed.
-    VhostUserResetOwner(VhostError),
     /// Set features failed.
     VhostUserSetFeatures(VhostError),
     /// Set protocol features failed.
@@ -87,50 +66,14 @@ pub enum Error {
     VhostUserSetVringKick(VhostError),
     /// Set vring enable failed.
     VhostUserSetVringEnable(VhostError),
-    /// Failed to create vhost eventfd.
-    VhostIrqCreate(io::Error),
-    /// Failed to read vhost eventfd.
-    VhostIrqRead(io::Error),
-    /// Failed to read vhost eventfd.
+    /// Invalid memory region.
     VhostUserMemoryRegion(MmapError),
-    /// Failed to create the master request handler from slave.
-    MasterReqHandlerCreation(vhost::vhost_user::Error),
-    /// Set slave request fd failed.
-    VhostUserSetSlaveRequestFd(vhost::Error),
     /// Add memory region failed.
     VhostUserAddMemReg(VhostError),
-    /// Failed getting the configuration.
-    VhostUserGetConfig(VhostError),
-    /// Failed setting the configuration.
-    VhostUserSetConfig(VhostError),
-    /// Failed getting inflight shm log.
-    VhostUserGetInflight(VhostError),
-    /// Failed setting inflight shm log.
-    VhostUserSetInflight(VhostError),
-    /// Failed setting the log base.
-    VhostUserSetLogBase(VhostError),
     /// Invalid used address.
     UsedAddress,
-    /// Invalid features provided from vhost-user backend
-    InvalidFeatures,
-    /// Missing file descriptor for the region.
-    MissingRegionFd,
-    /// Missing IrqFd
-    MissingIrqFd,
     /// Failed getting the available index.
     GetAvailableIndex(QueueError),
-    /// Migration is not supported by this vhost-user device.
-    MigrationNotSupported,
-    /// Failed creating memfd.
-    MemfdCreate(io::Error),
-    /// Failed truncating the file size to the expected size.
-    SetFileSize(io::Error),
-    /// Failed to set the seals on the file.
-    SetSeals(io::Error),
-    /// Failed creating new mmap region
-    NewMmapRegion(MmapRegionError),
-    /// Could not find the shm log region
-    MissingShmLogRegion,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -143,68 +86,38 @@ pub const DEFAULT_VIRTIO_FEATURES: u64 = 1 << VIRTIO_F_RING_INDIRECT_DESC
     | VhostUserVirtioFeatures::PROTOCOL_FEATURES.bits();
 
 const HUP_CONNECTION_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 1;
-const SLAVE_REQ_EVENT: u16 = EPOLL_HELPER_EVENT_LAST + 2;
 
-#[derive(Default)]
-pub struct Inflight {
-    pub info: VhostUserInflight,
-    pub fd: Option<std::fs::File>,
-}
-
-pub struct VhostUserEpollHandler<S: VhostUserFrontendReqHandler> {
+pub struct VhostUserEpollHandler {
     pub vu: Arc<Mutex<VhostUserHandle>>,
     pub kill_evt: EventFd,
-    pub pause_evt: EventFd,
-    pub slave_req_handler: Option<FrontendReqHandler<S>>,
 }
 
-impl<S: VhostUserFrontendReqHandler> VhostUserEpollHandler<S> {
-    pub fn run(
-        &mut self,
-        paused: Arc<AtomicBool>,
-        paused_sync: Arc<Barrier>,
-    ) -> std::result::Result<(), EpollHelperError> {
-        let mut helper = EpollHelper::new(&self.kill_evt, &self.pause_evt)?;
+impl VhostUserEpollHandler {
+    pub fn run(&mut self) -> std::result::Result<(), EpollHelperError> {
+        let mut helper = EpollHelper::new(&self.kill_evt)?;
         helper.add_event_custom(
             self.vu.lock().unwrap().socket_handle().as_raw_fd(),
             HUP_CONNECTION_EVENT,
             epoll::Events::EPOLLHUP,
         )?;
 
-        if let Some(slave_req_handler) = &self.slave_req_handler {
-            helper.add_event(slave_req_handler.as_raw_fd(), SLAVE_REQ_EVENT)?;
-        }
-
-        helper.run(paused, paused_sync, self)?;
+        helper.run(self)?;
 
         Ok(())
     }
 }
 
-impl<S: VhostUserFrontendReqHandler> EpollHelperHandler for VhostUserEpollHandler<S> {
+impl EpollHelperHandler for VhostUserEpollHandler {
     fn handle_event(
         &mut self,
         _helper: &mut EpollHelper,
         event: &epoll::Event,
     ) -> std::result::Result<(), EpollHelperError> {
-        let ev_type = event.data as u16;
-        match ev_type {
-            HUP_CONNECTION_EVENT => {
-                return Err(EpollHelperError::BackendHangup);
-            }
-            SLAVE_REQ_EVENT => {
-                if let Some(slave_req_handler) = self.slave_req_handler.as_mut() {
-                    slave_req_handler
-                        .handle_request()
-                        .map_err(EpollHelperError::RequestHandlingError)?;
-                }
-            }
-            _ => {
-                return Err(EpollHelperError::UnknownEvent);
-            }
+        if event.data as u16 == HUP_CONNECTION_EVENT {
+            Err(EpollHelperError::BackendHangup)
+        } else {
+            Err(EpollHelperError::UnknownEvent)
         }
-
-        Ok(())
     }
 }
 
@@ -218,25 +131,14 @@ pub struct VhostUserCommon {
 }
 
 impl VhostUserCommon {
-    #[allow(clippy::too_many_arguments)]
-    pub fn activate<T: VhostUserFrontendReqHandler>(
+    pub fn activate(
         &mut self,
         mem: GM,
         queues: Vec<(usize, Queue, EventFd)>,
         interrupt_cb: Arc<dyn VirtioInterrupt>,
         acked_features: u64,
-        slave_req_handler: Option<FrontendReqHandler<T>>,
         kill_evt: EventFd,
-        pause_evt: EventFd,
-    ) -> std::result::Result<VhostUserEpollHandler<T>, ActivateError> {
-        let mut inflight: Option<Inflight> =
-            if self.acked_protocol_features & VhostUserProtocolFeatures::INFLIGHT_SHMFD.bits() != 0
-            {
-                Some(Inflight::default())
-            } else {
-                None
-            };
-
+    ) -> std::result::Result<VhostUserEpollHandler, ActivateError> {
         if self.vu.is_none() {
             error!("Missing vhost-user handle");
             return Err(ActivateError::BadActivate);
@@ -252,39 +154,17 @@ impl VhostUserCommon {
                     .collect(),
                 &interrupt_cb,
                 acked_features,
-                self.acked_protocol_features,
-                &slave_req_handler,
-                inflight.as_mut(),
             )
-            .map_err(ActivateError::VhostUserBlkSetup)?;
+            .map_err(ActivateError::VhostUserSetup)?;
 
         Ok(VhostUserEpollHandler {
             vu: vu.clone(),
             kill_evt,
-            pause_evt,
-            slave_req_handler,
         })
     }
 
-    pub fn restore_backend_connection(&mut self, acked_features: u64) -> Result<()> {
-        let mut vu = VhostUserHandle::connect_vhost_user(
-            self.server,
-            &self.socket_path,
-            self.vu_num_queues as u64,
-            false,
-        )?;
-
-        vu.set_protocol_features_vhost_user(acked_features, self.acked_protocol_features)?;
-
-        self.vu = Some(Arc::new(Mutex::new(vu)));
-
-        Ok(())
-    }
-
     pub fn shutdown(&mut self) {
-        if let Some(vu) = &self.vu {
-            let _ = unsafe { libc::close(vu.lock().unwrap().socket_handle().as_raw_fd()) };
-        }
+        self.vu = None;
 
         // Remove socket path if needed
         if self.server {
@@ -303,10 +183,9 @@ impl VhostUserCommon {
             {
                 return vu.lock().unwrap().add_memory_region(region);
             } else if let Some(guest_memory) = guest_memory {
-                let _ = vu
-                    .lock()
+                vu.lock()
                     .unwrap()
-                    .update_mem_table(guest_memory.memory().deref());
+                    .update_mem_table(guest_memory.memory().deref())?;
                 return Ok(None);
             }
         }
