@@ -3,7 +3,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use seccompiler::SeccompAction;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::vec::Vec;
@@ -16,7 +15,7 @@ use virtio_queue::Queue;
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::{
-    spawn_virtio_thread, ActivateResult, Error, GuestRegion, Result, Thread, VhostUserCommon,
+    spawn_virtio_thread, ActivateResult, Error, GuestRegion, Result, VhostUserCommon,
     VhostUserConfig, VhostUserHandle, VirtioCommon, VirtioDevice, VirtioDeviceType,
     VirtioInterrupt, GM,
 };
@@ -39,7 +38,6 @@ pub struct Generic {
     id: String,
     guest_memory: Option<GM>,
     epoll_thread: Option<thread::JoinHandle<()>>,
-    seccomp_action: SeccompAction,
     exit_evt: EventFd,
     device_features: u64,
     num_queues: u32,
@@ -50,7 +48,6 @@ impl Generic {
     /// Create a new vhost-user-blk device
     pub fn new(
         vu_cfg: VhostUserConfig,
-        seccomp_action: SeccompAction,
         exit_evt: EventFd,
         device_type: VirtioDeviceType,
     ) -> Result<Generic> {
@@ -80,7 +77,6 @@ impl Generic {
             id: "generic_device".to_string(),
             guest_memory: None,
             epoll_thread: None,
-            seccomp_action,
             exit_evt,
             device_features,
             num_queues: 0,
@@ -250,18 +246,11 @@ impl VirtioDevice for Generic {
 
         let mut epoll_threads = Vec::new();
 
-        spawn_virtio_thread(
-            &self.id,
-            &self.seccomp_action,
-            Thread::VirtioVhostBlock,
-            &mut epoll_threads,
-            &self.exit_evt,
-            move || {
-                if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
-                    error!("Error running worker: {:?}", e);
-                }
-            },
-        )?;
+        spawn_virtio_thread(&self.id, &mut epoll_threads, &self.exit_evt, move || {
+            if let Err(e) = handler.run(paused, paused_sync.unwrap()) {
+                error!("Error running worker: {:?}", e);
+            }
+        })?;
         self.epoll_thread = Some(epoll_threads.remove(0));
 
         Ok(())

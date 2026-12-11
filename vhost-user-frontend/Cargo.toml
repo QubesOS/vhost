@@ -16,7 +16,6 @@ xen = ["vm-memory/xen", "vhost/xen"]
 epoll = "4.3.1"
 libc = "0.2.118"
 log = "0.4.14"
-seccompiler = "0.2.0"
 vhost = { path = "../vhost", features = ["vhost-user-frontend", "vhost-kern", "vhost-user-backend"] }
 virtio-bindings = { workspace = true }
 virtio-queue = { workspace = true }
