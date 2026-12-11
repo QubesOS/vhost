@@ -152,24 +152,30 @@ impl VirtioDevice for Generic {
         let mut vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
         let len = data.len();
         let config_space: Vec<u8> = vec![0u8; len];
-        let (_, config_space) = vu
-            .socket_handle()
-            .get_config(
-                offset as u32,
-                len as u32,
-                VhostUserConfigFlags::WRITABLE,
-                config_space.as_slice(),
-            )
-            .unwrap();
+        let Ok((_, config_space)) = vu.socket_handle().get_config(
+            offset as u32,
+            len as u32,
+            VhostUserConfigFlags::WRITABLE,
+            config_space.as_slice(),
+        ) else {
+            error!("Could not read_config, socket's dead!");
+            let _ = self.exit_evt.write(1);
+            return;
+        };
 
         data.copy_from_slice(config_space.as_slice());
     }
 
     fn write_config(&mut self, offset: u64, data: &[u8]) {
         let mut vu = self.vu_common.vu.as_ref().unwrap().lock().unwrap();
-        vu.socket_handle()
-            .set_config(offset as u32, VhostUserConfigFlags::WRITABLE, data)
-            .unwrap();
+        let Ok(()) =
+            vu.socket_handle()
+                .set_config(offset as u32, VhostUserConfigFlags::WRITABLE, data)
+        else {
+            error!("Could not write_config, socket's dead!");
+            let _ = self.exit_evt.write(1);
+            return;
+        };
     }
 
     fn activate(
@@ -181,13 +187,7 @@ impl VirtioDevice for Generic {
         self.common.activate(&queues, &interrupt)?;
         self.guest_memory = Some(mem.clone());
 
-        let kill_evt = self
-            .common
-            .kill_evt
-            .as_ref()
-            .unwrap()
-            .try_clone()
-            .unwrap();
+        let kill_evt = self.common.kill_evt.as_ref().unwrap().try_clone().unwrap();
 
         let mut handler = self.vu_common.activate(
             mem,
